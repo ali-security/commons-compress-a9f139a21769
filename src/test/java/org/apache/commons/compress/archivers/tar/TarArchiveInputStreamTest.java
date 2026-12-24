@@ -34,8 +34,12 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.TimeZone;
 import java.util.zip.GZIPInputStream;
@@ -49,6 +53,63 @@ import org.apache.commons.compress.utils.IOUtils;
 import org.junit.jupiter.api.Test;
 
 public class TarArchiveInputStreamTest extends AbstractTestCase {
+
+    /**
+     * Creates an archive holding a single entry that is preceded by a pax extended header
+     * containing the given key/value record.
+     */
+    private static byte[] createTarWithPaxHeader(final String key, final String value) throws IOException {
+        final String keyValue = " " + key + "=" + value + "\n";
+        // the record length includes the length of its own decimal representation
+        int recordLength = keyValue.length() + 1;
+        while (String.valueOf(recordLength).length() + keyValue.length() != recordLength) {
+            recordLength++;
+        }
+        final byte[] paxData = (recordLength + keyValue).getBytes(StandardCharsets.UTF_8);
+        final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tos = new TarArchiveOutputStream(bos)) {
+            final TarArchiveEntry paxEntry = new TarArchiveEntry("./PaxHeaders.X/test.txt",
+                TarConstants.LF_PAX_EXTENDED_HEADER_LC);
+            paxEntry.setSize(paxData.length);
+            tos.putArchiveEntry(paxEntry);
+            tos.write(paxData);
+            tos.closeArchiveEntry();
+            tos.putArchiveEntry(new TarArchiveEntry("test.txt"));
+            tos.closeArchiveEntry();
+        }
+        return bos.toByteArray();
+    }
+
+    @Test
+    public void shouldReadValidPaxTimeFields() throws Exception {
+        final byte[] data = createTarWithPaxHeader("mtime", "1647221103.5452795");
+        try (TarArchiveInputStream tis = new TarArchiveInputStream(new ByteArrayInputStream(data))) {
+            final TarArchiveEntry entry = tis.getNextTarEntry();
+            assertEquals("test.txt", entry.getName());
+            assertEquals(FileTime.from(Instant.ofEpochSecond(1647221103, 545279500)), entry.getLastModifiedTime());
+        }
+    }
+
+    @Test
+    public void shouldThrowAnExceptionOnInvalidPaxTimeFields() throws Exception {
+        final String[] headerNames = { "LIBARCHIVE.creationtime", "atime", "mtime", "ctime" };
+        final String[] testValues = {
+            // a number with a very large fractional component
+            "1." + String.join("", Collections.nCopies(15000, String.valueOf(Long.MAX_VALUE))),
+            // exponent notation makes BigDecimal compute a huge power of ten
+            "9e9999999",
+            "9E9999999"
+        };
+        for (final String name : headerNames) {
+            for (final String value : testValues) {
+                final byte[] data = createTarWithPaxHeader(name, value);
+                try (TarArchiveInputStream tis = new TarArchiveInputStream(new ByteArrayInputStream(data))) {
+                    final IOException ex = assertThrows(IOException.class, tis::getNextTarEntry);
+                    assertTrue(ex.getMessage().startsWith("Corrupted PAX header. Time field value is invalid"));
+                }
+            }
+        }
+    }
 
     @Test
     public void workaroundForBrokenTimeHeader() throws Exception {
