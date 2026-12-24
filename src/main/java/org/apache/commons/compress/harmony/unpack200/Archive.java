@@ -94,11 +94,9 @@ public class Archive {
     public void unpack() throws Pack200Exception, IOException {
         outputStream.setComment("PACK200");
         try {
+            inputStream = Pack200UnpackerAdapter.newBoundedInputStream(inputStream);
             if (!inputStream.markSupported()) {
-                inputStream = new BufferedInputStream(inputStream);
-                if (!inputStream.markSupported()) {
-                    throw new IllegalStateException();
-                }
+                throw new IllegalStateException();
             }
             inputStream.mark(2);
             if (((inputStream.read() & 0xFF) | (inputStream.read() & 0xFF) << 8) == GZIPInputStream.GZIP_MAGIC) {

@@ -16,6 +16,8 @@
  */
 package org.apache.commons.compress.harmony.unpack200.tests;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,6 +28,7 @@ import org.apache.commons.compress.harmony.pack200.Pack200Exception;
 import org.apache.commons.compress.harmony.unpack200.BandSet;
 import org.apache.commons.compress.harmony.unpack200.Segment;
 import org.apache.commons.compress.harmony.unpack200.SegmentHeader;
+import org.apache.commons.compress.harmony.unpack200.bytecode.CPUTF8;
 
 import junit.framework.TestCase;
 
@@ -39,7 +42,11 @@ public class BandSetTest extends TestCase {
         }
     }
 
-    private final BandSet bandSet = new BandSet(new MockSegment()) {
+    public class MockBandSet extends BandSet {
+
+        public MockBandSet(final Segment segment) {
+            super(segment);
+        }
 
         @Override
         public void read(InputStream inputStream) throws IOException,
@@ -50,7 +57,15 @@ public class BandSetTest extends TestCase {
         public void unpack() throws IOException, Pack200Exception {
         }
 
-    };
+        @Override
+        public CPUTF8[][] parseCPSignatureReferences(String name, InputStream in, BHSDCodec codec,
+                int[] counts) throws IOException, Pack200Exception {
+            return super.parseCPSignatureReferences(name, in, codec, counts);
+        }
+
+    }
+
+    private final MockBandSet bandSet = new MockBandSet(new MockSegment());
 
     public void testDecodeBandInt() throws IOException, Pack200Exception {
         BHSDCodec codec = Codec.BYTE1;
@@ -59,6 +74,41 @@ public class BandSetTest extends TestCase {
         int[] ints = bandSet.decodeBandInt("Test Band", in, codec, 4);
         for (int i = 0; i < ints.length; i++) {
             assertEquals("Wrong value in position " + i, ints[i], bytes[i]);
+        }
+    }
+
+    public void testDecodeBandIntRejectsNegativeCount() {
+        final BHSDCodec codec = Codec.BYTE1;
+        // A per-element count decoded from a signed band can be negative. It must be rejected the
+        // same way the scalar decodeBandInt(..., int) overload rejects count < 0, instead of
+        // reaching new int[]/new long[]/new String[] and surfacing a NegativeArraySizeException.
+        assertThrows(Pack200Exception.class,
+                () -> bandSet.decodeBandInt("Test", new ByteArrayInputStream(new byte[0]), codec, new int[] { -1, 1 }));
+        assertThrows(Pack200Exception.class,
+                () -> bandSet.parseFlags("Test", new ByteArrayInputStream(new byte[0]), new int[] { -1, 1 }, codec, false));
+        assertThrows(Pack200Exception.class,
+                () -> bandSet.parseReferences("Test", new ByteArrayInputStream(new byte[0]), codec, new int[] { -1, 1 }, new String[] { "a" }));
+    }
+
+    public void testDecodeBandIntRejectsOverflowingCounts() {
+        final BHSDCodec codec = Codec.BYTE1;
+        // Counts whose int sum wraps around to 0 must be rejected before anything is decoded, instead of
+        // decoding nothing and then allocating an array of 1 << 30 elements for a single entry.
+        final int[][] countsArrays = { { 1 << 30, 1 << 30, 1 << 30, 1 << 30 }, { 1 << 30, -(1 << 30) },
+            { Integer.MAX_VALUE, 1 } };
+        for (final int[] counts : countsArrays) {
+            assertThrows(Pack200Exception.class,
+                    () -> bandSet.decodeBandInt("Test", new ByteArrayInputStream(new byte[0]), codec, counts));
+            assertThrows(Pack200Exception.class,
+                    () -> bandSet.parseFlags("Test", new ByteArrayInputStream(new byte[0]), counts, codec, false));
+            assertThrows(Pack200Exception.class,
+                    () -> bandSet.parseFlags("Test", new ByteArrayInputStream(new byte[0]), counts, codec, codec));
+            assertThrows(Pack200Exception.class,
+                    () -> bandSet.parseReferences("Test", new ByteArrayInputStream(new byte[0]), codec, counts, new String[] { "a" }));
+            assertThrows(Pack200Exception.class,
+                    () -> bandSet.parseCPUTF8References("Test", new ByteArrayInputStream(new byte[0]), codec, counts));
+            assertThrows(Pack200Exception.class,
+                    () -> bandSet.parseCPSignatureReferences("Test", new ByteArrayInputStream(new byte[0]), codec, counts));
         }
     }
 

@@ -21,8 +21,11 @@ package org.apache.commons.compress.compressors;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -126,6 +129,35 @@ public final class Pack200TestCase extends AbstractTestCase {
             files.add("testdata/test1.xml");
             files.add("testdata/test2.xml");
             checkArchiveContent(in, files);
+        }
+    }
+
+    /**
+     * Corrupt pack200 input declaring huge counts must fail with an IOException instead of allocating memory for those
+     * counts (CVE-2024-26308).
+     */
+    @Test
+    public void testParsingOOM() throws Exception {
+        final String[] testFileNames = {
+            "bandint_oom.pack",
+            "cpfloat_oom.pack",
+            "cputf8_oom.pack",
+            "favoured_oom.pack",
+            "filebits_oom.pack",
+            "flags_oom.pack",
+            "references_oom.pack",
+            "segment_header_oom.pack",
+            "signatures_oom.pack"
+        };
+        for (final String testFileName : testFileNames) {
+            final File input = getFile("org/apache/commons/compress/pack/" + testFileName);
+            assertThrows(IOException.class, () -> new Pack200CompressorInputStream(input).close(), testFileName);
+            try (InputStream is = Files.newInputStream(input.toPath())) {
+                assertThrows(IOException.class, () -> new Pack200CompressorInputStream(is).close(), testFileName);
+            }
+            try (InputStream is = new FileInputStream(input)) {
+                assertThrows(IOException.class, () -> new Pack200CompressorInputStream(is).close(), testFileName);
+            }
         }
     }
 

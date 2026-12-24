@@ -18,6 +18,9 @@ package org.apache.commons.compress.harmony.pack200;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
+
+import org.apache.commons.compress.utils.BoundedInputStream;
 
 /**
  * A Codec allows a sequence of bytes to be decoded into integer values (or vice versa).
@@ -78,6 +81,12 @@ public abstract class Codec {
      * UNSIGNED5 = (5,64): Used for small unsigned values.
      */
     public static final BHSDCodec UNSIGNED5 = new BHSDCodec(5, 64);
+
+    /**
+     * The maximum number of values allocated up front when decoding from a stream of unknown length; larger bands
+     * grow as values are actually read, so that a corrupt count cannot allocate more memory than the input supports.
+     */
+    private static final int UNBOUNDED_INITIAL_LENGTH = 8192;
 
     public int lastBandLength;
 
@@ -145,9 +154,12 @@ public abstract class Codec {
      */
     public int[] decodeInts(final int n, final InputStream in) throws IOException, Pack200Exception {
         lastBandLength = 0;
-        final int[] result = new int[n];
+        int[] result = new int[initialLength(check(n, in), in)];
         int last = 0;
         for (int i = 0; i < n; i++) {
+            if (i == result.length) {
+                result = grow(result, n);
+            }
             result[i] = last = decode(in, last);
         }
         return result;
@@ -166,13 +178,60 @@ public abstract class Codec {
      */
     public int[] decodeInts(final int n, final InputStream in, final int firstValue)
         throws IOException, Pack200Exception {
-        final int[] result = new int[n + 1];
+        final int length = check(n, in) + 1;
+        int[] result = new int[initialLength(length, in)];
         result[0] = firstValue;
         int last = firstValue;
-        for (int i = 1; i < n + 1; i++) {
+        for (int i = 1; i < length; i++) {
+            if (i == result.length) {
+                result = grow(result, length);
+            }
             result[i] = last = decode(in, last);
         }
         return result;
+    }
+
+    /**
+     * Checks that {@code n} values can be decoded from {@code in}. Every value takes at least one byte, so when the
+     * number of bytes remaining in the stream is known (the stream is a {@link BoundedInputStream}), a count larger
+     * than that number cannot be satisfied and is rejected before anything is allocated for it.
+     *
+     * @param n the number of values to decode
+     * @param in the input stream to read from
+     * @return {@code n}
+     * @throws Pack200Exception if {@code n} exceeds the number of bytes remaining in {@code in}
+     */
+    int check(final int n, final InputStream in) throws Pack200Exception {
+        if (in instanceof BoundedInputStream) {
+            final long remaining = ((BoundedInputStream) in).getBytesRemaining();
+            if (n > remaining) {
+                throw new Pack200Exception(
+                    String.format("Can't read beyond end of stream (n = %,d, remaining = %,d)", n, remaining));
+            }
+        }
+        return n;
+    }
+
+    /**
+     * Gets the number of values to allocate up front for a band of {@code n} values read from {@code in}.
+     *
+     * @param n the number of values, already validated by {@link #check(int, InputStream)}
+     * @param in the input stream to read from
+     * @return {@code n} if the length of {@code in} is known, otherwise at most {@link #UNBOUNDED_INITIAL_LENGTH}
+     */
+    static int initialLength(final int n, final InputStream in) {
+        return in instanceof BoundedInputStream ? n : Math.min(n, UNBOUNDED_INITIAL_LENGTH);
+    }
+
+    /**
+     * Grows the given array, without exceeding {@code maxLength} elements.
+     *
+     * @param array the array to grow
+     * @param maxLength the maximum length of the array
+     * @return a copy of {@code array} with a greater length, or the same length if it already has {@code maxLength}
+     */
+    static int[] grow(final int[] array, final int maxLength) {
+        return Arrays.copyOf(array, (int) Math.min(maxLength, Math.max(2L * array.length, 16)));
     }
 
     /**
